@@ -9,7 +9,7 @@ brew install python@3.12
 ./run.sh
 ```
 
-The launcher creates `.venv`, installs the pinned packages, and downloads two MediaPipe models on the first camera or video run. Allow Camera access for the terminal if macOS prompts. Sit normally facing the camera for the first second to calibrate.
+The launcher creates `.venv`, installs the pinned packages, and downloads the MediaPipe Gesture Recognizer and Face Landmarker models into `models/` on the first camera or video run. Allow Camera access for the terminal if macOS prompts. Sit normally facing the camera for the first second to calibrate.
 
 | Key | Action |
 | --- | --- |
@@ -34,4 +34,6 @@ Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Reacti
 
 Santa hats: `memes/hats.json` maps `reaction/file` to `[centre x, hat-band y, width]` as fractions of the image, or `null` for no hat. Unlisted images get no hat if their name contains santa/christmas/xmas; otherwise OpenCV's cat-face detector places it, and failing that it goes at the top centre.
 
-Edit `CONFIG` in `catcam/detect.py` to tune the thresholds. The Camera debug lines show measured values next to their thresholds. When reactions overlap, the priority is shush, finger guns, um actually, pointing and laughing, fist, shock, side eye, then neutral.
+Edit `CONFIG` in `catcam/detect.py` to tune detection. Fist and raised-index reactions accept either a confident recognizer label or matching hand geometry. Side eye compares smoothed iris and eye-look signals against the raw calibration medians. Both signals must pass their thresholds (direction is not compared, since the blendshape left/right convention is uncertain), and blinking suppresses detection. A new reaction takes five consecutive frames to confirm, and returning to neutral takes twelve. The Camera debug lines show gesture scores, fist geometry, and face measurements alongside their thresholds.
+
+When reactions overlap, the priority is shush, finger guns, um actually, pointing and laughing, fist, shock, side eye, then neutral.

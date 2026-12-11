@@ -20,6 +20,7 @@ from catcam.detect import (
     iris_gaze_delta,
     neutral_baseline,
     palm_size,
+    smooth_face_metrics,
 )
 from catcam.memes import OUTPUT_SIZE, Memes
 from catcam.tracking import Tracking
@@ -88,7 +89,7 @@ class Calibration:
 def draw_camera(frame, hands, lines):
     width = frame.shape[1]
     for hand in hands:
-        pixels = [(round(x * width), round(y * width)) for x, y, _ in hand]
+        pixels = [(round(x * width), round(y * width)) for x, y, _ in hand.landmarks]
         for a, b in HAND_EDGES:
             cv2.line(frame, pixels[a], pixels[b], (94, 236, 144), 2, cv2.LINE_AA)
         for pixel in pixels:
@@ -103,12 +104,14 @@ def draw_text(frame, lines):
         cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def debug_lines(reaction, candidate, hands, metrics, baseline):
+def debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blink):
     lines = [f"{reaction}  |  detected: {candidate}  |  hands: {len(hands)}"]
     for number, hand in enumerate(hands, start=1):
         lines.append(
-            f"fist {number}  palm: {palm_size(hand):.2f}/{CONFIG['fist_palm_width']:.2f}  "
-            f"tip radius: {fist_tip_ratio(hand):.2f}/{CONFIG['fist_tip_radius']:.2f}"
+            f"hand {number}  {hand.gesture} {hand.score:.2f}/{CONFIG['gesture_score']:.2f}  "
+            f"palm: {palm_size(hand.landmarks):.2f} "
+            f"(label {CONFIG['gesture_fist_palm_width']:.2f}, geom {CONFIG['fist_palm_width']:.2f})  "
+            f"fist radius: {fist_tip_ratio(hand.landmarks):.2f}/{CONFIG['fist_tip_radius']:.2f}"
         )
     if metrics is None:
         lines.append("face: missing")
@@ -124,11 +127,13 @@ def debug_lines(reaction, candidate, hands, metrics, baseline):
         )
         iris_delta = iris_gaze_delta(metrics, baseline)
         iris_reading = f"{iris_delta:+.2f}" if iris_delta is not None else "n/a"
+        look_ratio = CONFIG["face_release_ratio"] if current == "side_eye" else 1.0
         lines.append(
-            f"side eye  iris: {iris_reading}/{CONFIG['iris_delta']:.2f}  "
-            f"look: {metrics.look - baseline.look:+.2f}/{CONFIG['look_delta']:.2f}  "
-            f"yaw: {metrics.yaw - baseline.yaw:+.2f}/{CONFIG['look_max_yaw_delta']:.2f}"
+            f"side eye  iris: {iris_reading}/{CONFIG['iris_delta'] * look_ratio:.2f}  "
+            f"look: {metrics.look - baseline.look:+.2f}/{CONFIG['look_delta'] * look_ratio:.2f}  "
+            f"blink: {metrics.blink:.2f}/{CONFIG['blink_threshold']:.2f} (raw {raw_blink:.2f})"
         )
+        lines.append(f"head yaw: {metrics.yaw - baseline.yaw:+.2f}/{CONFIG['look_max_yaw_delta']:.2f}")
     return lines
 
 
@@ -137,6 +142,7 @@ def process(args, capture, tracking, camera):
     memes = Memes(ROOT / "memes")
     debouncer = Debouncer()
     calibration = Calibration(0.0)
+    metrics = None
     start = time.monotonic()
     timestamp_ms = -1
     count = 0
@@ -158,11 +164,14 @@ def process(args, capture, tracking, camera):
         if args.mirror:
             frame = cv2.flip(frame, 1)
         hands, face, blendshapes = tracking.detect(frame, timestamp_ms)
-        metrics = face_metrics(face, blendshapes) if face else None
-        baseline = calibration.update(metrics, now)
+        raw_metrics = face_metrics(face, blendshapes) if face else None
+        baseline = calibration.update(raw_metrics, now)
+        metrics = smooth_face_metrics(metrics, raw_metrics)
+        raw_blink = raw_metrics.blink if raw_metrics is not None else 0.0
+        current = debouncer.current
         candidate = "neutral"
         if baseline is not None:
-            candidate = classify(hands, face, metrics, baseline, debouncer.current)
+            candidate = classify(hands, face, metrics, baseline, current, raw_blink=raw_blink)
         automatic = debouncer.update(candidate, now)
         reaction = forced or automatic
         meme = memes.frame(reaction, hat)
@@ -174,7 +183,7 @@ def process(args, capture, tracking, camera):
             lines = ["Sit normally to calibrate"] if baseline is None else []
             if preview:
                 if debug:
-                    lines.extend(debug_lines(reaction, candidate, hands, metrics, baseline))
+                    lines.extend(debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blink))
                 draw_camera(frame, hands, lines)
                 cv2.imshow("Camera", frame)
             if not preview and lines:
@@ -194,6 +203,7 @@ def process(args, capture, tracking, camera):
                 break
             if key == ord("c"):
                 calibration = Calibration(now)
+                metrics = None
                 debouncer = Debouncer()
             elif key == ord("d"):
                 debug = not debug

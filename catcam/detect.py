@@ -1,6 +1,6 @@
 """Geometry and reaction selection, independent of MediaPipe and OpenCV."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from math import dist
 from statistics import median
 
@@ -8,22 +8,28 @@ CONFIG = {
     "calibration_seconds": 1.0,
     "calibration_min_samples": 5,
     "confirm_frames": 5,
+    "release_frames": 12,     # Consecutive neutral frames
     "hold_seconds": 0.30,
     "straight_cosine": 0.76,
     "curled_cosine": 0.55,
     "extended_reach": 1.10,
     "curled_reach": 1.05,
-    "fist_palm_width": 0.10,   # Fraction of the camera image width
-    "fist_tip_radius": 0.70,   # In projected palm lengths
+    "gesture_score": 0.50,    # Minimum recognizer score
+    "gesture_fist_palm_width": 0.05,  # Fraction of camera image width
+    "fist_palm_width": 0.06,   # Fraction of camera image width
+    "fist_tip_radius": 0.90,   # In projected palm lengths
     "axis_cosine": 0.80,
+    "index_up_cosine": 0.70,  # Alignment with image up
     "gun_tip_gap": 0.75,       # In mean palm lengths
     "shush_x": 0.23,           # In face widths
     "shush_y": 0.19,
-    "aside_min_x": 0.35,
-    "aside_max_x": 1.05,
-    "aside_max_y": 0.75,
-    "look_delta": 0.20,        # Eye-look blendshape score change
-    "iris_delta": 0.13,        # Fraction of eye width
+    "aside_min_x": 0.30,       # In face widths
+    "aside_max_x": 1.40,       # In face widths
+    "aside_max_y": 1.00,       # In face widths
+    "face_ema_alpha": 0.35,    # Weight of each new frame
+    "look_delta": 0.15,        # Eye-look blendshape score change
+    "iris_delta": 0.18,        # Fraction of eye width
+    "blink_threshold": 0.50,  # Mean blink blendshape score
     "look_max_yaw_delta": 0.25,  # Fraction of the outer eye-corner span
     "point_tip_depth": 0.30,   # In projected palm lengths
     "laugh_jaw": 0.30,         # Jaw-open blendshape score change
@@ -47,6 +53,16 @@ HAND_EDGES = (
     (0, 5), (5, 9), (9, 13), (13, 17), (17, 0),
     *((a, b) for finger in FINGERS.values() for a, b in zip(finger, finger[1:])),
 )
+
+
+@dataclass(frozen=True)
+class Hand:
+    landmarks: list[tuple[float, float, float]]
+    gesture: str = "None"
+    score: float = 0.0
+
+    def recognized(self, gesture):
+        return self.gesture == gesture and self.score >= CONFIG["gesture_score"]
 
 
 def vector(start, end):
@@ -92,9 +108,10 @@ def is_fist(hand):
     )
 
 
-def is_index_only(hand):
+def is_index_only(hand, *, allow_partial=False):
+    allowed = ("curled", "other") if allow_partial else ("curled",)
     return finger_shape(hand, "index") == "extended" and all(
-        finger_shape(hand, finger) == "curled" for finger in ("middle", "ring", "pinky")
+        finger_shape(hand, finger) in allowed for finger in ("middle", "ring", "pinky")
     )
 
 
@@ -130,8 +147,11 @@ def is_finger_guns(hands):
     )
 
 
-def up_index_reaction(hand, face):
-    if not is_index_only(hand) or cosine(index_direction(hand), (0, -1)) < CONFIG["axis_cosine"]:
+def up_index_reaction(hand, face, *, pointing_up=False):
+    if not pointing_up and (
+        not is_index_only(hand, allow_partial=True)
+        or cosine(index_direction(hand), (0, -1)) < CONFIG["index_up_cosine"]
+    ):
         return None
 
     face_width = dist(face[234][:2], face[454][:2])
@@ -140,10 +160,15 @@ def up_index_reaction(hand, face):
     lip_x = (face[13][0] + face[14][0]) / 2
     lip_y = (face[13][1] + face[14][1]) / 2
     # Use the whole index segment so the tip may reach the nose while the finger covers the lips.
-    pip, tip = hand[6], hand[8]
-    lip_level = min(max(lip_y, tip[1]), pip[1])
-    fraction = (lip_level - tip[1]) / (pip[1] - tip[1])
-    finger_x = tip[0] + (pip[0] - tip[0]) * fraction
+    tip = hand[8]
+    top, bottom = sorted((hand[6], tip), key=lambda point: point[1])
+    lip_level = min(max(lip_y, top[1]), bottom[1])
+    if bottom[1] > top[1]:
+        fraction = (lip_level - top[1]) / (bottom[1] - top[1])
+        finger_x = top[0] + (bottom[0] - top[0]) * fraction
+    else:
+        left, right = sorted((top[0], bottom[0]))
+        finger_x = min(max(lip_x, left), right)
     if (
         abs(finger_x - lip_x) <= CONFIG["shush_x"] * face_width
         and abs(lip_level - lip_y) <= CONFIG["shush_y"] * face_width
@@ -165,6 +190,7 @@ class FaceMetrics:
     wide: float = 0.0
     iris_gaze: float | None = None
     smile: float = 0.0
+    blink: float = 0.0
 
 
 def iris_gaze(face):
@@ -195,13 +221,30 @@ def face_metrics(face, blendshapes):
     if right[0] > left[0]:
         yaw = (face[1][0] - (left[0] + right[0]) / 2) / (right[0] - left[0])
     score = blendshapes.get
+    # Subject-left is image-right for the frame MediaPipe sees, including a mirrored input.
     look = (
         score("eyeLookOutLeft", 0) + score("eyeLookInRight", 0)
         - score("eyeLookInLeft", 0) - score("eyeLookOutRight", 0)
     ) / 2
     wide = (score("eyeWideLeft", 0) + score("eyeWideRight", 0)) / 2
     smile = (score("mouthSmileLeft", 0) + score("mouthSmileRight", 0)) / 2
-    return FaceMetrics(look, yaw, score("jawOpen", 0), wide, iris_gaze(face), smile)
+    blink = (score("eyeBlinkLeft", 0) + score("eyeBlinkRight", 0)) / 2
+    return FaceMetrics(look, yaw, score("jawOpen", 0), wide, iris_gaze(face), smile, blink)
+
+
+def smooth_face_metrics(previous, current):
+    if previous is None or current is None:
+        return current
+
+    alpha = CONFIG["face_ema_alpha"]
+    smoothed = {}
+    for field in fields(FaceMetrics):
+        prior = getattr(previous, field.name)
+        sample = getattr(current, field.name)
+        smoothed[field.name] = (
+            sample if sample is None or prior is None else prior + alpha * (sample - prior)
+        )
+    return FaceMetrics(**smoothed)
 
 
 def neutral_baseline(samples):
@@ -212,34 +255,42 @@ def neutral_baseline(samples):
         *(median(getattr(sample, field) for sample in samples) for field in ("look", "yaw", "jaw", "wide")),
         iris_gaze=median(iris_samples) if iris_samples else None,
         smile=median(sample.smile for sample in samples),
+        blink=median(sample.blink for sample in samples),
     )
 
 
-def classify(hands, face, metrics, baseline, current="neutral"):
+def classify(hands, face, metrics, baseline, current="neutral", *, raw_blink=0.0):
     matches = set()
     if face:
         for hand in hands:
-            matches.add(up_index_reaction(hand, face))
-    if is_finger_guns(hands):
+            matches.add(up_index_reaction(hand.landmarks, face, pointing_up=hand.recognized("Pointing_Up")))
+    if is_finger_guns([hand.landmarks for hand in hands]):
         matches.add("finger_guns")
-    if any(is_fist(hand) for hand in hands):
+    if any(
+        (hand.recognized("Closed_Fist") and palm_size(hand.landmarks) >= CONFIG["gesture_fist_palm_width"])
+        or is_fist(hand.landmarks)
+        for hand in hands
+    ):
         matches.add("fist")
     if metrics is not None:
         look_ratio = CONFIG["face_release_ratio"] if current == "side_eye" else 1.0
         shock_ratio = CONFIG["face_release_ratio"] if current == "shock" else 1.0
         iris_delta = iris_gaze_delta(metrics, baseline)
-        iris_sideways = iris_delta is not None and abs(iris_delta) >= CONFIG["iris_delta"] * look_ratio
-        look_sideways = abs(metrics.look - baseline.look) >= CONFIG["look_delta"] * look_ratio
+        look_delta = metrics.look - baseline.look
         jaw_delta = metrics.jaw - baseline.jaw
+        # Check the raw blink too so the moving average cannot hide a brief eye closure.
         if (
-            (iris_sideways or look_sideways)
+            iris_delta is not None
+            and abs(iris_delta) >= CONFIG["iris_delta"] * look_ratio
+            and abs(look_delta) >= CONFIG["look_delta"] * look_ratio
+            and max(metrics.blink, raw_blink) < CONFIG["blink_threshold"]
             and abs(metrics.yaw - baseline.yaw) <= CONFIG["look_max_yaw_delta"]
         ):
             matches.add("side_eye")
         if (
             jaw_delta >= CONFIG["laugh_jaw"]
             and metrics.smile - baseline.smile >= CONFIG["laugh_smile"]
-            and any(is_pointing(hand) for hand in hands)
+            and any(is_pointing(hand.landmarks) for hand in hands)
         ):
             matches.add("point_laugh")
         if (
@@ -251,8 +302,10 @@ def classify(hands, face, metrics, baseline, current="neutral"):
 
 
 class Debouncer:
-    def __init__(self, frames=CONFIG["confirm_frames"], hold=CONFIG["hold_seconds"]):
+    def __init__(self, frames=CONFIG["confirm_frames"], hold=CONFIG["hold_seconds"],
+                 release_frames=CONFIG["release_frames"]):
         self.frames = frames
+        self.release_frames = release_frames
         self.hold = hold
         self.current = "neutral"
         self.candidate = "neutral"
@@ -269,7 +322,8 @@ class Debouncer:
             self.candidate = reaction
             self.count = 1
 
-        if self.count >= self.frames and now - self.changed_at >= self.hold:
+        required = self.release_frames if self.candidate == "neutral" else self.frames
+        if self.count >= required and now - self.changed_at >= self.hold:
             self.current = self.candidate
             self.changed_at = now
             self.count = 0

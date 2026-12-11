@@ -4,6 +4,7 @@ from catcam.detect import (
     FINGERS,
     Debouncer,
     FaceMetrics,
+    Hand,
     classify,
     face_metrics,
     finger_shape,
@@ -11,6 +12,7 @@ from catcam.detect import (
     is_fist,
     is_index_only,
     neutral_baseline,
+    smooth_face_metrics,
     up_index_reaction,
 )
 
@@ -37,9 +39,16 @@ def test_finger_extended_and_curled():
 
 
 def test_fist_must_be_closed_and_close():
-    assert is_fist(hand_with(scale=1.2))
-    assert not is_fist(hand_with())
+    assert is_fist(hand_with(scale=0.7))
+    assert not is_fist(hand_with(scale=0.6))
     assert not is_fist(hand_with("index", scale=2))
+
+
+def test_closed_fist_label_accepts_smaller_palm_with_confident_score():
+    hand = hand_with(scale=0.6)  # Palm width .054, between the label and geometry thresholds.
+    assert classify([Hand(hand, "Closed_Fist", 0.50)], [], None, FaceMetrics()) == "fist"
+    assert classify([Hand(hand, "Closed_Fist", 0.49)], [], None, FaceMetrics()) == "neutral"
+    assert classify([Hand(hand_with(scale=0.5), "Closed_Fist", 0.90)], [], None, FaceMetrics()) == "neutral"
 
 
 def front_fist():
@@ -79,23 +88,56 @@ def test_two_hands_must_point_toward_each_other_with_nearby_tips():
     assert not is_finger_guns([left, horizontal_index(0.57, -1, y=0.55)])
 
 
-def test_shush_is_over_lips_and_um_actually_is_beside_face():
+def face_for_index():
     face = [(0.5, 0.45, 0)] * 468
     face[234], face[454] = (0.36, 0.40, 0), (0.64, 0.40, 0)
+    return face
+
+
+def test_shush_is_over_lips_and_um_actually_is_beside_face():
+    face = face_for_index()
     shush = [(x + 0.545, y + 0.60, z) for x, y, z in hand_with("index")]
     aside = [(x + 0.73, y + 0.60, z) for x, y, z in hand_with("index")]
     assert up_index_reaction(shush, face) == "shush"
     assert up_index_reaction(aside, face) == "um_actually"
     laugh = FaceMetrics(jaw=0.90, smile=0.50)
-    assert classify([shush], face, laugh, FaceMetrics()) == "shush"
-    assert classify([aside], face, laugh, FaceMetrics()) == "um_actually"
+    assert classify([Hand(shush)], face, laugh, FaceMetrics()) == "shush"
+    assert classify([Hand(aside)], face, laugh, FaceMetrics()) == "um_actually"
+
+
+def test_pointing_up_label_recovers_raised_index_geometry_and_respects_location():
+    face = face_for_index()
+    # The landmarks make the middle finger look extended, and the tip is in the expanded box.
+    aside = [(x + 0.87, y + 0.86, z) for x, y, z in hand_with("index", "middle")]
+    shush = [(x - 0.325, y - 0.26, z) for x, y, z in aside]
+    outside = [(x + 0.10, y, z) for x, y, z in aside]
+    assert classify([Hand(aside, "Pointing_Up", 0.50)], face, None, FaceMetrics()) == "um_actually"
+    assert classify([Hand(aside, "Pointing_Up", 0.49)], face, None, FaceMetrics()) == "neutral"
+    assert classify([Hand(shush, "Pointing_Up", 0.50)], face, None, FaceMetrics()) == "shush"
+    assert classify([Hand(outside, "Pointing_Up", 0.90)], face, None, FaceMetrics()) == "neutral"
+
+
+def test_pointing_up_geometry_accepts_diagonal_index_and_partly_folded_finger():
+    hand = hand_with("index")
+    hand[11] = (-0.015, -0.121, 0)
+    hand[12] = (-0.015, -0.121, -0.003)
+    assert finger_shape(hand, "middle") == "other"
+    diagonal = [(0.75 * x + 0.66 * y + 0.85, -0.66 * x + 0.75 * y + 0.60, z) for x, y, z in hand]
+    assert up_index_reaction(diagonal, face_for_index()) == "um_actually"
 
 
 @pytest.mark.parametrize("look", [-0.43, 0.43])
-def test_blendshape_gaze_allows_moderate_head_turn(look):
-    assert classify([], [], FaceMetrics(look=look), FaceMetrics()) == "side_eye"
-    assert classify([], [], FaceMetrics(look=look / 2, yaw=0.23), FaceMetrics()) == "side_eye"
-    assert classify([], [], FaceMetrics(look=look, yaw=0.30), FaceMetrics()) == "neutral"
+def test_side_eye_requires_both_signals_and_allows_moderate_head_turn(look):
+    gaze = look / 2
+    baseline = FaceMetrics(iris_gaze=0.0)
+    for metrics in (
+        FaceMetrics(look=look),
+        FaceMetrics(look=look, iris_gaze=gaze / 2),
+        FaceMetrics(look=look / 4, iris_gaze=gaze),
+        FaceMetrics(look=look, iris_gaze=gaze, yaw=0.30),
+    ):
+        assert classify([], [], metrics, baseline) == "neutral"
+    assert classify([], [], FaceMetrics(look=look, iris_gaze=gaze, yaw=0.23), baseline) == "side_eye"
 
 
 def face_with_gaze(offset, yaw=0):
@@ -108,23 +150,52 @@ def face_with_gaze(offset, yaw=0):
 
 
 @pytest.mark.parametrize("direction", [-1, 1])
-def test_iris_gaze_uses_calibrated_eye_width_and_hysteresis(direction):
+def test_side_eye_uses_calibrated_eye_width_and_hysteresis(direction):
     baseline = neutral_baseline([face_metrics(face_with_gaze(offset), {}) for offset in (0.01, 0.03, 0.04)])
     assert baseline.iris_gaze == pytest.approx(0.03)
-    hard = face_metrics(face_with_gaze(0.03 + direction * 0.16, yaw=-direction * 0.23), {})
+    outward = "eyeLookOutLeft" if direction > 0 else "eyeLookOutRight"
+    hard = face_metrics(face_with_gaze(0.03 + direction * 0.19, yaw=-direction * 0.23), {outward: 0.34})
     assert classify([], [], hard, baseline) == "side_eye"
-    easing = face_metrics(face_with_gaze(0.03 + direction * 0.12), {})
+    easing = face_metrics(face_with_gaze(0.03 + direction * 0.16), {outward: 0.26})
     assert classify([], [], easing, baseline) == "neutral"
     assert classify([], [], easing, baseline, current="side_eye") == "side_eye"
     assert classify([], [], baseline, baseline, current="side_eye") == "neutral"
 
 
-def test_missing_iris_landmarks_keep_blendshape_fallback():
+def test_missing_iris_landmarks_or_baseline_prevent_side_eye():
     face = face_with_gaze(0.20)[:468]
     metrics = face_metrics(face, {"eyeLookInLeft": 0.5})
     assert metrics.iris_gaze is None
-    assert classify([], [], metrics, FaceMetrics(iris_gaze=0.25)) == "side_eye"
-    assert classify([], [], face_metrics(face, {}), FaceMetrics(iris_gaze=0.25)) == "neutral"
+    assert classify([], [], metrics, FaceMetrics(iris_gaze=0.25)) == "neutral"
+    assert classify([], [], FaceMetrics(look=0.3, iris_gaze=0.25), FaceMetrics()) == "neutral"
+
+
+def test_side_eye_is_suppressed_during_blinks():
+    face = face_with_gaze(0.22)
+    scores = {"eyeLookOutLeft": 0.5, "eyeBlinkLeft": 0.6, "eyeBlinkRight": 0.4}
+    blinking = face_metrics(face, scores)
+    open_eyes = face_metrics(face, {"eyeLookOutLeft": 0.5})
+    baseline = FaceMetrics(iris_gaze=0.0)
+    assert blinking.blink == pytest.approx(0.50)
+    assert classify([], [], open_eyes, baseline) == "side_eye"
+    assert classify([], [], blinking, baseline, current="side_eye") == "neutral"
+    one_frame_blink = smooth_face_metrics(open_eyes, blinking)
+    assert one_frame_blink.blink == pytest.approx(0.175)
+    assert classify([], [], one_frame_blink, baseline, raw_blink=blinking.blink) == "neutral"
+
+
+def test_face_smoothing_weights_new_samples_and_drops_missing_iris():
+    initial = FaceMetrics(look=0.20, iris_gaze=0.10, jaw=0.30)
+    next_frame = FaceMetrics(look=0.60, iris_gaze=0.30, jaw=0.50)
+    smoothed = smooth_face_metrics(initial, next_frame)
+    assert smoothed.look == pytest.approx(0.34)
+    assert smoothed.iris_gaze == pytest.approx(0.17)
+    assert smoothed.jaw == pytest.approx(0.37)
+    missing_iris = smooth_face_metrics(smoothed, FaceMetrics())
+    assert missing_iris.iris_gaze is None
+    assert smooth_face_metrics(missing_iris, next_frame).iris_gaze == next_frame.iris_gaze
+    assert smooth_face_metrics(smoothed, None) is None
+    assert smooth_face_metrics(None, next_frame) == next_frame
 
 
 def test_point_laugh_requires_a_point_and_open_smile():
@@ -134,12 +205,12 @@ def test_point_laugh_requires_a_point_and_open_smile():
     laugh = face_metrics(face, {"jawOpen": 0.60, "mouthSmileLeft": 0.45, "mouthSmileRight": 0.55})
     assert baseline.smile == pytest.approx(0.15)
     assert laugh.smile == pytest.approx(0.50)
-    assert classify([hand], face, laugh, baseline) == "point_laugh"
-    assert classify([hand], face, FaceMetrics(jaw=0.60, smile=0.30), baseline) == "shock"
-    assert classify([hand], face, FaceMetrics(jaw=0.15, smile=0.50), baseline) == "neutral"
+    assert classify([Hand(hand)], face, laugh, baseline) == "point_laugh"
+    assert classify([Hand(hand)], face, FaceMetrics(jaw=0.60, smile=0.30), baseline) == "shock"
+    assert classify([Hand(hand)], face, FaceMetrics(jaw=0.15, smile=0.50), baseline) == "neutral"
     assert classify([], face, laugh, baseline) == "shock"
-    assert classify([hand_with("index", "middle")], face, laugh, baseline) == "shock"
-    assert classify([hand_with("index")], face, laugh, baseline) == "shock"
+    assert classify([Hand(hand_with("index", "middle"))], face, laugh, baseline) == "shock"
+    assert classify([Hand(hand_with("index"))], face, laugh, baseline) == "shock"
 
 
 def test_point_laugh_accepts_foreshortened_index_closer_in_depth():
@@ -151,8 +222,8 @@ def test_point_laugh_accepts_foreshortened_index_closer_in_depth():
     laugh = FaceMetrics(jaw=0.60, smile=0.50)
     assert finger_shape(hand, "index") != "extended"
     assert is_fist(hand)
-    assert classify([hand], [], laugh, FaceMetrics()) == "point_laugh"
-    assert classify([front_fist()], [], laugh, FaceMetrics()) == "fist"
+    assert classify([Hand(hand)], [], laugh, FaceMetrics()) == "point_laugh"
+    assert classify([Hand(front_fist())], [], laugh, FaceMetrics()) == "fist"
 
 
 def test_debouncer_requires_consecutive_frames_and_respects_minimum_hold():
@@ -167,3 +238,14 @@ def test_debouncer_requires_consecutive_frames_and_respects_minimum_hold():
     assert debounce.update("fist", 0.14) == "shock"
     assert debounce.update("fist", 0.16) == "shock"
     assert debounce.update("fist", 0.41) == "fist"
+
+
+def test_debouncer_requires_twelve_consecutive_frames_to_release():
+    debounce = Debouncer(frames=1, hold=0)
+    assert debounce.update("um_actually", 0) == "um_actually"
+    for frame in range(1, 12):
+        assert debounce.update("neutral", frame / 30) == "um_actually"
+    assert debounce.update("um_actually", 12 / 30) == "um_actually"
+    for frame in range(13, 24):
+        assert debounce.update("neutral", frame / 30) == "um_actually"
+    assert debounce.update("neutral", 24 / 30) == "neutral"
