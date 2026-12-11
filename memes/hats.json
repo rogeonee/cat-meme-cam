@@ -1,0 +1,4 @@
+{
+  "_comment": "Santa hat per image: [centre x, hat-band y, hat width] as fractions of the image; null = no hat. Unlisted images: no hat if the name says santa/christmas/xmas, else the OpenCV cat-face detector, else top centre.",
+  "um_actually/Pasted 2026-12-11 at 12.07.45.png": null
+}
