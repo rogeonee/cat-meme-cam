@@ -28,6 +28,11 @@ from catcam.session import frame_record, session_log
 from catcam.tracking import Tracking
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == "win32"
+CAMERA_HINT = (
+    "Settings > Privacy & security > Camera, and close other apps using it" if WINDOWS
+    else "macOS Camera permission"
+)
 FPS = 30
 DEBUG_HINT = "d debug · c calibrate · l mark · h hat · 1-9 force · 0 auto · q quit"
 DEBUG_FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -64,9 +69,13 @@ def virtual_camera(resources):
         ))
     except (ImportError, OSError, RuntimeError) as error:
         print(
-            f"OBS Virtual Camera unavailable ({error}). Open OBS 30+, click Start Virtual Camera "
-            "and approve the camera extension in macOS if prompted. Then stop the virtual camera, "
-            "quit OBS, and relaunch with --vcam. Continuing without it.",
+            f"OBS Virtual Camera unavailable ({error}). " + (
+                "Install OBS Studio 30+ (it registers the virtual camera), make sure OBS itself isn't "
+                "running its virtual camera, and relaunch with --vcam."
+                if WINDOWS else
+                "Open OBS 30+, click Start Virtual Camera and approve the camera extension in macOS "
+                "if prompted. Then stop the virtual camera, quit OBS, and relaunch with --vcam."
+            ) + " Continuing without it.",
             file=sys.stderr,
         )
         return None
@@ -280,6 +289,16 @@ def process(args, capture, tracking, camera, log=None):
                 forced = REACTIONS[key - ord("1")]
 
 
+def open_capture(source, video):
+    capture = cv2.VideoCapture(source)
+    if WINDOWS and not video and not capture.isOpened():
+        # Some webcam drivers only work through DirectShow. Its device order can differ from
+        # Media Foundation's and include OBS Virtual Camera, so check --camera if the feed looks wrong.
+        capture.release()
+        capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+    return capture
+
+
 def main(argv=None):
     args = arguments(argv)
     try:
@@ -288,10 +307,10 @@ def main(argv=None):
             if not args.headless:
                 resources.callback(cv2.destroyAllWindows)
             source = str(args.video) if args.video else args.camera
-            capture = cv2.VideoCapture(source)
+            capture = open_capture(source, args.video)
             resources.callback(capture.release)
             if not capture.isOpened():
-                detail = f"video {source}" if args.video else f"camera {source}; check macOS Camera permission"
+                detail = f"video {source}" if args.video else f"camera {source}; check {CAMERA_HINT}"
                 raise RuntimeError(f"Could not open {detail}.")
             if not args.video:
                 capture.set(cv2.CAP_PROP_FRAME_WIDTH, OUTPUT_SIZE[0])

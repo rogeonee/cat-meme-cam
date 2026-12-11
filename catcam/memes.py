@@ -152,7 +152,7 @@ def hat_placement(path, image, overrides):
 
 def load_overrides(directory):
     try:
-        data = json.loads((directory / "hats.json").read_text())
+        data = json.loads((directory / "hats.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
     return {key: value for key, value in data.items() if not key.startswith("_")}

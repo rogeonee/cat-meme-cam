@@ -176,7 +176,7 @@ def main():
     hat.putalpha(hat.getchannel("A").point(lambda value: min(255, round(value * 255 / 253))))
 
     overrides_path = MEMES / "hats.json"
-    overrides = json.loads(overrides_path.read_text())
+    overrides = json.loads(overrides_path.read_text(encoding="utf-8"))
     pairs = []
     for relative, placement in PLACEMENTS.items():
         active = MEMES / relative
@@ -201,7 +201,7 @@ def main():
             label = active.stem if active.parent.name == "shush" else active.parent.name
             pairs.append((label, source, result))
 
-    overrides_path.write_text(json.dumps(overrides, indent=2) + "\n")
+    overrides_path.write_text(json.dumps(overrides, indent=2) + "\n", encoding="utf-8")
     if args.contact:
         contact_sheet(pairs, args.contact)
 

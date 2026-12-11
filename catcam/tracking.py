@@ -45,7 +45,7 @@ class Tracking:
         mode = vision.RunningMode.VIDEO
         self.hands = resources.enter_context(vision.GestureRecognizer.create_from_options(
             vision.GestureRecognizerOptions(
-                base_options=BaseOptions(model_asset_path=model_file(directory, "gesture_recognizer")),
+                base_options=BaseOptions(model_asset_buffer=Path(model_file(directory, "gesture_recognizer")).read_bytes()),
                 running_mode=mode,
                 num_hands=2,
                 min_hand_detection_confidence=HAND_MIN_CONFIDENCE,
@@ -55,7 +55,7 @@ class Tracking:
         ))
         self.face = resources.enter_context(vision.FaceLandmarker.create_from_options(
             vision.FaceLandmarkerOptions(
-                base_options=BaseOptions(model_asset_path=model_file(directory, "face_landmarker")),
+                base_options=BaseOptions(model_asset_buffer=Path(model_file(directory, "face_landmarker")).read_bytes()),
                 running_mode=mode,
                 num_faces=1,
                 output_face_blendshapes=True,

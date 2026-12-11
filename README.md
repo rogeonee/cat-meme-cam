@@ -25,9 +25,22 @@ Use `--camera N` to switch cameras, `--no-mirror` to turn off mirroring, or `--n
 
 Each run writes detection measurements, actual frame dimensions, and keyboard events to `logs/session-YYYYMMDD-HHMMSS.jsonl`. The terminal prints the path when the run starts and ends. Press L just before trying a gesture to mark its location in the log. Use `--no-log` to disable logging.
 
+## Run on Windows
+
+```bat
+winget install Python.Python.3.12
+run.cmd
+```
+
+`run.cmd` takes the same flags as `./run.sh` and keeps its venv in `.venv\Scripts`. Use 64-bit Python, including on ARM laptops, because OpenCV and pyvirtualcam ship only x64 Windows wheels. If the camera won't open, turn on **Let desktop apps access your camera** in Settings → Privacy & security → Camera and close any other app that's using the camera. Keep the folder on an ASCII-only path. OpenCV's cat-face hat detector can't load from a path with non-ASCII characters in it.
+
+The models download on the first run.
+
 ## Use in Teams, Zoom, or Meet
 
 Install OBS Studio 30+. Open it once and click **Start Virtual Camera**. If macOS blocks the camera extension, allow **OBS Virtual Camera** in System Settings → General → Login Items & Extensions → Camera Extensions. On older macOS versions check Privacy & Security. Once it starts, click **Stop Virtual Camera** and quit OBS.
+
+On Windows, installing OBS registers the virtual camera (you need admin rights). You don't have to open OBS, and OBS must not be running its own virtual camera at the same time. Run `run.cmd --vcam`. If `--camera 0` picks up OBS Virtual Camera instead of your webcam, try `--camera 1`.
 
 Run `./run.sh --vcam` and select **OBS Virtual Camera** in Teams device settings or the meeting app's camera picker.
 
