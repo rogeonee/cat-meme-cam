@@ -174,7 +174,7 @@ def debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blin
             f"look: {metrics.look - baseline.look:+.2f}/{CONFIG['look_delta'] * look_ratio:.2f}  "
             f"blink: {metrics.blink:.2f}/{CONFIG['blink_threshold']:.2f} (raw {raw_blink:.2f})"
         )
-        lines.append(f"head yaw: {metrics.yaw - baseline.yaw:+.2f}/{CONFIG['look_max_yaw_delta']:.2f}")
+        lines.append(f"head yaw: {metrics.yaw - baseline.yaw:+.2f}")
     return lines
 
 

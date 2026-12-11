@@ -28,10 +28,9 @@ CONFIG = {
     "aside_max_x": 1.40,       # In face widths
     "aside_max_y": 1.00,       # In face widths
     "face_ema_alpha": 0.35,    # Weight of each new frame
-    "look_delta": 0.12,        # Eye-look blendshape score change
-    "iris_delta": 0.12,        # Fraction of eye width
+    "look_delta": 0.60,        # Eye-look blendshape score change (live: glances <= 0.47, side-eye 0.85-0.94)
+    "iris_delta": 0.10,        # Fraction of eye width (live: glances <= 0.09, side-eye 0.13-0.18)
     "blink_threshold": 0.50,  # Mean blink blendshape score
-    "look_max_yaw_delta": 0.25,  # Fraction of the outer eye-corner span
     "point_tip_depth": 0.30,   # In projected palm lengths
     "laugh_jaw": 0.30,         # Jaw-open blendshape score change
     "laugh_smile": 0.25,       # Mean smile blendshape score change
@@ -307,7 +306,9 @@ def side_eye_checks(deltas, current, *, blink):
         "iris_pass": deltas is not None and deltas.iris_gaze is not None
         and abs(deltas.iris_gaze) >= CONFIG["iris_delta"] * ratio,
         "look_pass": deltas is not None and abs(deltas.look) >= CONFIG["look_delta"] * ratio,
-        "yaw_pass": deltas is not None and abs(deltas.yaw) <= CONFIG["look_max_yaw_delta"],
+        # Head turn is allowed: a real side-eye usually turns the head against the gaze.
+        "direction_pass": deltas is not None and deltas.iris_gaze is not None
+        and deltas.iris_gaze * deltas.look > 0,
         "blink_pass": blink is not None and blink < CONFIG["blink_threshold"],
     }
 

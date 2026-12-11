@@ -150,18 +150,19 @@ def test_pointing_up_geometry_accepts_diagonal_index_and_partly_folded_finger():
     assert up_index_reaction(diagonal, face_for_index()) == "um_actually"
 
 
-@pytest.mark.parametrize("look", [-0.43, 0.43])
-def test_side_eye_requires_both_signals_and_allows_moderate_head_turn(look):
-    gaze = look / 2
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_side_eye_needs_strong_agreeing_signals_and_allows_head_turn(sign):
+    # Values from a live session: side-eye look ~0.9 / iris ~0.15, ordinary glances look <= 0.47 / iris <= 0.09.
     baseline = FaceMetrics(iris_gaze=0.0)
     for metrics in (
-        FaceMetrics(look=look),
-        FaceMetrics(look=look, iris_gaze=gaze / 2),
-        FaceMetrics(look=look / 4, iris_gaze=gaze),
-        FaceMetrics(look=look, iris_gaze=gaze, yaw=0.30),
+        FaceMetrics(look=sign * 0.90),
+        FaceMetrics(look=sign * 0.90, iris_gaze=sign * 0.05),
+        FaceMetrics(look=sign * 0.45, iris_gaze=sign * 0.15),
+        FaceMetrics(look=sign * 0.90, iris_gaze=-sign * 0.15),
     ):
         assert classify([], [], metrics, baseline) == "neutral"
-    assert classify([], [], FaceMetrics(look=look, iris_gaze=gaze, yaw=0.23), baseline) == "side_eye"
+    turned = FaceMetrics(look=sign * 0.90, iris_gaze=sign * 0.15, yaw=-sign * 0.50)
+    assert classify([], [], turned, baseline) == "side_eye"
 
 
 def face_with_gaze(offset, yaw=0):
@@ -173,14 +174,19 @@ def face_with_gaze(offset, yaw=0):
     return face
 
 
+def gaze_scores(direction, score):
+    if direction > 0:
+        return {"eyeLookOutLeft": score, "eyeLookInRight": score}
+    return {"eyeLookOutRight": score, "eyeLookInLeft": score}
+
+
 @pytest.mark.parametrize("direction", [-1, 1])
 def test_side_eye_uses_calibrated_eye_width_and_hysteresis(direction):
     baseline = neutral_baseline([face_metrics(face_with_gaze(offset), {}) for offset in (0.01, 0.03, 0.04)])
     assert baseline.iris_gaze == pytest.approx(0.03)
-    outward = "eyeLookOutLeft" if direction > 0 else "eyeLookOutRight"
-    hard = face_metrics(face_with_gaze(0.03 + direction * 0.19, yaw=-direction * 0.23), {outward: 0.34})
+    hard = face_metrics(face_with_gaze(0.03 + direction * 0.15, yaw=-direction * 0.40), gaze_scores(direction, 0.90))
     assert classify([], [], hard, baseline) == "side_eye"
-    easing = face_metrics(face_with_gaze(0.03 + direction * 0.11), {outward: 0.22})
+    easing = face_metrics(face_with_gaze(0.03 + direction * 0.09), gaze_scores(direction, 0.55))
     assert classify([], [], easing, baseline) == "neutral"
     assert classify([], [], easing, baseline, current="side_eye") == "side_eye"
     assert classify([], [], baseline, baseline, current="side_eye") == "neutral"
@@ -196,9 +202,9 @@ def test_missing_iris_landmarks_or_baseline_prevent_side_eye():
 
 def test_side_eye_is_suppressed_during_blinks():
     face = face_with_gaze(0.22)
-    scores = {"eyeLookOutLeft": 0.5, "eyeBlinkLeft": 0.6, "eyeBlinkRight": 0.4}
+    scores = {**gaze_scores(1, 0.9), "eyeBlinkLeft": 0.6, "eyeBlinkRight": 0.4}
     blinking = face_metrics(face, scores)
-    open_eyes = face_metrics(face, {"eyeLookOutLeft": 0.5})
+    open_eyes = face_metrics(face, gaze_scores(1, 0.9))
     baseline = FaceMetrics(iris_gaze=0.0)
     assert blinking.blink == pytest.approx(0.50)
     assert classify([], [], open_eyes, baseline) == "side_eye"
