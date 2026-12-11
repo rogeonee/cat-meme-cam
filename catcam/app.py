@@ -16,6 +16,8 @@ from catcam.detect import (
     Debouncer,
     classify,
     face_metrics,
+    fist_tip_ratio,
+    iris_gaze_delta,
     neutral_baseline,
     palm_size,
 )
@@ -102,20 +104,28 @@ def draw_text(frame, lines):
 
 
 def debug_lines(reaction, candidate, hands, metrics, baseline):
-    palm = max((palm_size(hand) for hand in hands), default=0)
-    lines = [
-        f"{reaction}  |  detected: {candidate}  |  hands: {len(hands)}",
-        f"palm: {palm:.2f}/{CONFIG['fist_palm_width']:.2f}  "
-        f"pointing axis: {CONFIG['axis_cosine']:.2f}  gun gap: {CONFIG['gun_tip_gap']:.2f}",
-    ]
+    lines = [f"{reaction}  |  detected: {candidate}  |  hands: {len(hands)}"]
+    for number, hand in enumerate(hands, start=1):
+        lines.append(
+            f"fist {number}  palm: {palm_size(hand):.2f}/{CONFIG['fist_palm_width']:.2f}  "
+            f"tip radius: {fist_tip_ratio(hand):.2f}/{CONFIG['fist_tip_radius']:.2f}"
+        )
     if metrics is None:
         lines.append("face: missing")
     elif baseline is not None:
+        jaw_delta = metrics.jaw - baseline.jaw
         lines.append(
-            f"jaw: {metrics.jaw - baseline.jaw:.2f}/{CONFIG['shock_jaw']:.2f}  "
+            f"shock  jaw: {jaw_delta:.2f}/{CONFIG['shock_jaw']:.2f}  "
             f"wide: {metrics.wide - baseline.wide:.2f}/{CONFIG['shock_wide']:.2f}"
         )
         lines.append(
+            f"laugh  jaw: {jaw_delta:.2f}/{CONFIG['laugh_jaw']:.2f}  "
+            f"smile: {metrics.smile - baseline.smile:.2f}/{CONFIG['laugh_smile']:.2f}"
+        )
+        iris_delta = iris_gaze_delta(metrics, baseline)
+        iris_reading = f"{iris_delta:+.2f}" if iris_delta is not None else "n/a"
+        lines.append(
+            f"side eye  iris: {iris_reading}/{CONFIG['iris_delta']:.2f}  "
             f"look: {metrics.look - baseline.look:+.2f}/{CONFIG['look_delta']:.2f}  "
             f"yaw: {metrics.yaw - baseline.yaw:+.2f}/{CONFIG['look_max_yaw_delta']:.2f}"
         )
@@ -191,7 +201,7 @@ def process(args, capture, tracking, camera):
                 hat = not hat
             elif key == ord("0"):
                 forced = None
-            elif ord("1") <= key <= ord("7"):
+            elif 0 <= key - ord("1") < len(REACTIONS):
                 forced = REACTIONS[key - ord("1")]
 
 

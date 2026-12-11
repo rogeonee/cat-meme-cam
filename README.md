@@ -17,7 +17,7 @@ The launcher creates `.venv`, installs the pinned packages, and downloads two Me
 | C | Recalibrate |
 | D | Toggle detection metrics |
 | H | Toggle the Santa hat |
-| 1–7 | Force neutral, fist, finger guns, um actually, shush, side eye, or shock |
+| 1–8 | Force neutral, fist, finger guns, um actually, shush, side eye, shock, or pointing and laughing |
 | 0 | Return to automatic reactions |
 
 Use `--camera N` to switch cameras, `--no-mirror` to turn off mirroring, or `--no-preview` to show only Meme. Test a recording with `./run.sh --video clip.mp4 --headless --frames 60`. Run the classifier tests with `.venv/bin/python -m pytest`.
@@ -30,8 +30,8 @@ Run `./run.sh --vcam` and select **OBS Virtual Camera** in Teams device settings
 
 ## Customize
 
-Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Names match the code, including `finger_guns`, `um_actually`, and `side_eye`. PNG, JPEG, WebP, and the first frame of a GIF are supported. The app picks a random image when entering a reaction and draws a cat card when no image is usable.
+Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Reaction names are `neutral`, `fist`, `finger_guns`, `um_actually`, `shush`, `side_eye`, `shock`, and `point_laugh`. For `point_laugh`, point an index finger at the camera while laughing. PNG, JPEG, WebP, and the first frame of a GIF are supported. The app picks a random image when entering a reaction and draws a cat card when no image is usable.
 
 Santa hats: `memes/hats.json` maps `reaction/file` to `[centre x, hat-band y, width]` as fractions of the image, or `null` for no hat. Unlisted images get no hat if their name contains santa/christmas/xmas; otherwise OpenCV's cat-face detector places it, and failing that it goes at the top centre.
 
-Edit `CONFIG` in `catcam/detect.py` to tune the thresholds. The Camera debug lines show measured values next to their thresholds. When reactions overlap, the priority is shush, finger guns, fist, um actually, shock, side eye, then neutral.
+Edit `CONFIG` in `catcam/detect.py` to tune the thresholds. The Camera debug lines show measured values next to their thresholds. When reactions overlap, the priority is shush, finger guns, um actually, pointing and laughing, fist, shock, side eye, then neutral.

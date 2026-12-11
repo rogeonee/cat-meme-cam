@@ -13,8 +13,8 @@ CONFIG = {
     "curled_cosine": 0.55,
     "extended_reach": 1.10,
     "curled_reach": 1.05,
-    "fist_palm_width": 0.15,   # Fraction of the camera image width
-    "fist_thumb_reach": 0.90,  # In palm lengths
+    "fist_palm_width": 0.10,   # Fraction of the camera image width
+    "fist_tip_radius": 0.70,   # In projected palm lengths
     "axis_cosine": 0.80,
     "gun_tip_gap": 0.75,       # In mean palm lengths
     "shush_x": 0.23,           # In face widths
@@ -22,16 +22,19 @@ CONFIG = {
     "aside_min_x": 0.35,
     "aside_max_x": 1.05,
     "aside_max_y": 0.75,
-    "look_delta": 0.29,
-    "look_max_yaw_delta": 0.14,
-    "look_max_yaw": 0.22,
+    "look_delta": 0.20,        # Eye-look blendshape score change
+    "iris_delta": 0.13,        # Fraction of eye width
+    "look_max_yaw_delta": 0.25,  # Fraction of the outer eye-corner span
+    "point_tip_depth": 0.30,   # In projected palm lengths
+    "laugh_jaw": 0.30,         # Jaw-open blendshape score change
+    "laugh_smile": 0.25,       # Mean smile blendshape score change
     "shock_jaw": 0.44,
     "shock_wide": 0.38,
     "face_release_ratio": 0.82,
 }
 
-REACTIONS = ("neutral", "fist", "finger_guns", "um_actually", "shush", "side_eye", "shock")
-PRIORITY = ("shush", "finger_guns", "fist", "um_actually", "shock", "side_eye")
+REACTIONS = ("neutral", "fist", "finger_guns", "um_actually", "shush", "side_eye", "shock", "point_laugh")
+PRIORITY = ("shush", "finger_guns", "um_actually", "point_laugh", "fist", "shock", "side_eye")
 
 FINGERS = {
     "index": (5, 6, 7, 8),
@@ -72,12 +75,20 @@ def palm_size(hand):
     return max(dist(hand[0][:2], hand[9][:2]), dist(hand[5][:2], hand[17][:2]))
 
 
-def is_fist(hand):
+def fist_tip_ratio(hand):
     palm = palm_size(hand)
+    if not palm:
+        return float("inf")
+    anchors = (0, 5, 9, 13, 17)
+    centre = tuple(sum(hand[i][axis] for i in anchors) / len(anchors) for axis in (0, 1))
+    return max(dist(hand[tip][:2], centre) for _, _, _, tip in FINGERS.values()) / palm
+
+
+def is_fist(hand):
     return (
-        palm >= CONFIG["fist_palm_width"]
-        and dist(hand[4][:2], hand[5][:2]) <= palm * CONFIG["fist_thumb_reach"]
-        and all(finger_shape(hand, finger) == "curled" for finger in FINGERS)
+        palm_size(hand) >= CONFIG["fist_palm_width"]
+        and fist_tip_ratio(hand) <= CONFIG["fist_tip_radius"]
+        and all(finger_shape(hand, finger) != "extended" for finger in FINGERS)
     )
 
 
@@ -89,6 +100,20 @@ def is_index_only(hand):
 
 def index_direction(hand):
     return vector(hand[6][:2], hand[8][:2])
+
+
+def is_pointing(hand):
+    if any(finger_shape(hand, finger) == "extended" for finger in ("middle", "ring", "pinky")):
+        return False
+    if cosine(vector(hand[6], hand[8]), (0, -1, 0)) >= CONFIG["axis_cosine"]:
+        return False
+
+    index_depth = hand[8][2]
+    next_tip_depth = min(hand[tip][2] for tip in (12, 16, 20))
+    return (
+        finger_shape(hand, "index") == "extended"
+        or next_tip_depth - index_depth > CONFIG["point_tip_depth"] * palm_size(hand)
+    )
 
 
 def is_finger_guns(hands):
@@ -138,6 +163,30 @@ class FaceMetrics:
     yaw: float = 0.0
     jaw: float = 0.0
     wide: float = 0.0
+    iris_gaze: float | None = None
+    smile: float = 0.0
+
+
+def iris_gaze(face):
+    if len(face) < 478:
+        return None
+
+    offsets = []
+    for iris, corner_a, corner_b in ((468, 33, 133), (473, 362, 263)):
+        left, right = sorted((face[corner_a][:2], face[corner_b][:2]))
+        axis = vector(left, right)
+        width_squared = sum(component**2 for component in axis)
+        if not width_squared:
+            return None
+        offset = vector(left, face[iris][:2])
+        offsets.append(sum(a * b for a, b in zip(offset, axis)) / width_squared - 0.5)
+    return sum(offsets) / len(offsets)
+
+
+def iris_gaze_delta(metrics, baseline):
+    if metrics.iris_gaze is None or baseline.iris_gaze is None:
+        return None
+    return metrics.iris_gaze - baseline.iris_gaze
 
 
 def face_metrics(face, blendshapes):
@@ -151,14 +200,19 @@ def face_metrics(face, blendshapes):
         - score("eyeLookInLeft", 0) - score("eyeLookOutRight", 0)
     ) / 2
     wide = (score("eyeWideLeft", 0) + score("eyeWideRight", 0)) / 2
-    return FaceMetrics(look, yaw, score("jawOpen", 0), wide)
+    smile = (score("mouthSmileLeft", 0) + score("mouthSmileRight", 0)) / 2
+    return FaceMetrics(look, yaw, score("jawOpen", 0), wide, iris_gaze(face), smile)
 
 
 def neutral_baseline(samples):
     if not samples:
         return FaceMetrics()
-    return FaceMetrics(*(median(getattr(sample, field) for sample in samples)
-                         for field in ("look", "yaw", "jaw", "wide")))
+    iris_samples = [sample.iris_gaze for sample in samples if sample.iris_gaze is not None]
+    return FaceMetrics(
+        *(median(getattr(sample, field) for sample in samples) for field in ("look", "yaw", "jaw", "wide")),
+        iris_gaze=median(iris_samples) if iris_samples else None,
+        smile=median(sample.smile for sample in samples),
+    )
 
 
 def classify(hands, face, metrics, baseline, current="neutral"):
@@ -173,14 +227,23 @@ def classify(hands, face, metrics, baseline, current="neutral"):
     if metrics is not None:
         look_ratio = CONFIG["face_release_ratio"] if current == "side_eye" else 1.0
         shock_ratio = CONFIG["face_release_ratio"] if current == "shock" else 1.0
+        iris_delta = iris_gaze_delta(metrics, baseline)
+        iris_sideways = iris_delta is not None and abs(iris_delta) >= CONFIG["iris_delta"] * look_ratio
+        look_sideways = abs(metrics.look - baseline.look) >= CONFIG["look_delta"] * look_ratio
+        jaw_delta = metrics.jaw - baseline.jaw
         if (
-            abs(metrics.look - baseline.look) >= CONFIG["look_delta"] * look_ratio
+            (iris_sideways or look_sideways)
             and abs(metrics.yaw - baseline.yaw) <= CONFIG["look_max_yaw_delta"]
-            and abs(metrics.yaw) <= CONFIG["look_max_yaw"]
         ):
             matches.add("side_eye")
         if (
-            metrics.jaw - baseline.jaw >= CONFIG["shock_jaw"] * shock_ratio
+            jaw_delta >= CONFIG["laugh_jaw"]
+            and metrics.smile - baseline.smile >= CONFIG["laugh_smile"]
+            and any(is_pointing(hand) for hand in hands)
+        ):
+            matches.add("point_laugh")
+        if (
+            jaw_delta >= CONFIG["shock_jaw"] * shock_ratio
             or metrics.wide - baseline.wide >= CONFIG["shock_wide"] * shock_ratio
         ):
             matches.add("shock")
