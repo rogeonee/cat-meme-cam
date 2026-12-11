@@ -32,6 +32,10 @@ winget install Python.Python.3.12
 run.cmd
 ```
 
+In PowerShell, type `.\run.cmd`. PowerShell doesn't run files from the current folder without the `.\` prefix and looks for `run.cmd` on your PATH instead. Some installers, nvm-windows among them, leave an unrelated `run.cmd` there.
+
+Python 3.13 also works. If you only have 3.13, create the venv yourself with `py -3.13 -m venv .venv` before the first run, and `run.cmd` will use it.
+
 `run.cmd` takes the same flags as `./run.sh` and keeps its venv in `.venv\Scripts`. Use 64-bit Python, including on ARM laptops, because OpenCV and pyvirtualcam ship only x64 Windows wheels. If the camera won't open, turn on **Let desktop apps access your camera** in Settings → Privacy & security → Camera and close any other app that's using the camera. Keep the folder on an ASCII-only path. OpenCV's cat-face hat detector can't load from a path with non-ASCII characters in it.
 
 The models download on the first run.
@@ -40,7 +44,12 @@ The models download on the first run.
 
 Install OBS Studio 30+. Open it once and click **Start Virtual Camera**. If macOS blocks the camera extension, allow **OBS Virtual Camera** in System Settings → General → Login Items & Extensions → Camera Extensions. On older macOS versions check Privacy & Security. Once it starts, click **Stop Virtual Camera** and quit OBS.
 
-On Windows, installing OBS registers the virtual camera (you need admin rights). You don't have to open OBS, and OBS must not be running its own virtual camera at the same time. Run `run.cmd --vcam`. If `--camera 0` picks up OBS Virtual Camera instead of your webcam, try `--camera 1`.
+On Windows, install OBS with `winget install --id OBSProject.OBSStudio --exact` or the installer from obsproject.com. Installing it registers the virtual camera (you need admin rights). You don't have to open OBS, and OBS must not be running its own virtual camera at the same time. Run `.\run.cmd --vcam`, and run only one copy, because only one app can send to the virtual camera. If `--camera 0` picks up OBS Virtual Camera instead of your webcam, try `--camera 1`.
+
+Teams on Windows:
+
+- **The desktop app** lists cameras only when it starts. After installing OBS, right-click the Teams icon in the system tray and choose **Quit**. Closing the window isn't enough. Then reopen Teams.
+- **Teams in a browser** may say *Your camera is already in use by another app*. That means it is trying to open your real webcam, which Cat Meme Cam is using. Pick **OBS Virtual Camera** from the camera list next to the camera button. You don't need Windows' *Allow multiple apps to use the camera* setting.
 
 Run `./run.sh --vcam` and select **OBS Virtual Camera** in Teams device settings or the meeting app's camera picker.
 
