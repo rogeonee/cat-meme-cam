@@ -11,6 +11,7 @@ from catcam.detect import (
     is_finger_guns,
     is_fist,
     is_index_only,
+    is_shaka,
     neutral_baseline,
     smooth_face_metrics,
     up_index_reaction,
@@ -72,6 +73,29 @@ def test_only_index_is_extended():
     assert is_index_only(hand_with("index"))
     assert not is_index_only(hand_with("index", "middle"))
     assert not is_index_only(hand_with())
+
+
+@pytest.mark.parametrize(("extended", "gesture", "expected"), [
+    (("pinky",), "None", True),
+    (("index", "pinky"), "ILoveYou", False),
+    ((), "Closed_Fist", False),
+    (("index", "middle", "ring", "pinky"), "Open_Palm", False),
+])
+def test_shaka_requires_extended_thumb_and_pinky_and_three_folded_fingers(extended, gesture, expected):
+    hand = hand_with(*extended)
+    hand[1:5] = [(-0.028, -0.025, 0), (-0.058, -0.030, 0),
+                 (-0.085, -0.033, 0), (-0.112, -0.035, 0)]
+    assert is_shaka(hand) is expected
+    assert (classify([Hand(hand, gesture, 0.90)], [], None, FaceMetrics()) == "shaka") is expected
+
+
+def test_shaka_rejects_a_tucked_or_bent_thumb():
+    hand = hand_with("pinky")
+    hand[1:5] = [(-0.028, -0.025, 0), (-0.036, -0.034, 0),
+                 (-0.044, -0.043, 0), (-0.052, -0.052, 0)]
+    assert not is_shaka(hand)
+    hand[4] = (-0.115, -0.030, 0)
+    assert not is_shaka(hand)
 
 
 def horizontal_index(wrist_x, direction, y=0.4):
@@ -156,7 +180,7 @@ def test_side_eye_uses_calibrated_eye_width_and_hysteresis(direction):
     outward = "eyeLookOutLeft" if direction > 0 else "eyeLookOutRight"
     hard = face_metrics(face_with_gaze(0.03 + direction * 0.19, yaw=-direction * 0.23), {outward: 0.34})
     assert classify([], [], hard, baseline) == "side_eye"
-    easing = face_metrics(face_with_gaze(0.03 + direction * 0.16), {outward: 0.26})
+    easing = face_metrics(face_with_gaze(0.03 + direction * 0.11), {outward: 0.22})
     assert classify([], [], easing, baseline) == "neutral"
     assert classify([], [], easing, baseline, current="side_eye") == "side_eye"
     assert classify([], [], baseline, baseline, current="side_eye") == "neutral"

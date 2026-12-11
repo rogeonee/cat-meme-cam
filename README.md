@@ -15,12 +15,15 @@ The launcher creates `.venv`, installs the pinned packages, and downloads the Me
 | --- | --- |
 | Q or Esc | Quit |
 | C | Recalibrate |
-| D | Toggle detection metrics |
+| D | Toggle the Camera debug overlay and print its state in the terminal |
+| L | Add a numbered marker to the session log and briefly show it on the preview |
 | H | Toggle the Santa hat |
-| 1–8 | Force neutral, fist, finger guns, um actually, shush, side eye, shock, or pointing and laughing |
+| 1–9 | Force neutral, fist, finger guns, um actually, shush, side eye, shock, pointing and laughing, or shaka |
 | 0 | Return to automatic reactions |
 
 Use `--camera N` to switch cameras, `--no-mirror` to turn off mirroring, or `--no-preview` to show only Meme. Test a recording with `./run.sh --video clip.mp4 --headless --frames 60`. Run the classifier tests with `.venv/bin/python -m pytest`.
+
+Each run writes detection measurements, actual frame dimensions, and keyboard events to `logs/session-YYYYMMDD-HHMMSS.jsonl`. The terminal prints the path when the run starts and ends. Press L just before trying a gesture to mark its location in the log. Use `--no-log` to disable logging.
 
 ## Use in Teams, Zoom, or Meet
 
@@ -30,10 +33,10 @@ Run `./run.sh --vcam` and select **OBS Virtual Camera** in Teams device settings
 
 ## Customize
 
-Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Reaction names are `neutral`, `fist`, `finger_guns`, `um_actually`, `shush`, `side_eye`, `shock`, and `point_laugh`. For `point_laugh`, point an index finger at the camera while laughing. PNG, JPEG, WebP, and the first frame of a GIF are supported. The app picks a random image when entering a reaction and draws a cat card when no image is usable.
+Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Reaction names are `neutral`, `fist`, `finger_guns`, `um_actually`, `shush`, `side_eye`, `shock`, `point_laugh`, and `shaka`. For `point_laugh`, point an index finger at the camera while laughing. For `shaka`, extend your thumb and pinky and fold your index, middle, and ring fingers. PNG, JPEG, WebP, and the first frame of a GIF are supported. The app picks a random image when entering a reaction and draws a cat card when no image is usable.
 
 Santa hats: `memes/hats.json` maps `reaction/file` to `[centre x, hat-band y, width]` as fractions of the image, or `null` for no hat. Unlisted images get no hat if their name contains santa/christmas/xmas; otherwise OpenCV's cat-face detector places it, and failing that it goes at the top centre.
 
 Edit `CONFIG` in `catcam/detect.py` to tune detection. Fist and raised-index reactions accept either a confident recognizer label or matching hand geometry. Side eye compares smoothed iris and eye-look signals against the raw calibration medians. Both signals must pass their thresholds (direction is not compared, since the blendshape left/right convention is uncertain), and blinking suppresses detection. A new reaction takes five consecutive frames to confirm, and returning to neutral takes twelve. The Camera debug lines show gesture scores, fist geometry, and face measurements alongside their thresholds.
 
-When reactions overlap, the priority is shush, finger guns, um actually, pointing and laughing, fist, shock, side eye, then neutral.
+When reactions overlap, the priority is shush, finger guns, shaka, um actually, pointing and laughing, fist, shock, side eye, then neutral.

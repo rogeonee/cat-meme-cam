@@ -18,6 +18,7 @@ CONFIG = {
     "gesture_fist_palm_width": 0.05,  # Fraction of camera image width
     "fist_palm_width": 0.06,   # Fraction of camera image width
     "fist_tip_radius": 0.90,   # In projected palm lengths
+    "thumb_reach": 0.65,      # Thumb tip distance from the index MCP in palm lengths
     "axis_cosine": 0.80,
     "index_up_cosine": 0.70,  # Alignment with image up
     "gun_tip_gap": 0.75,       # In mean palm lengths
@@ -27,8 +28,8 @@ CONFIG = {
     "aside_max_x": 1.40,       # In face widths
     "aside_max_y": 1.00,       # In face widths
     "face_ema_alpha": 0.35,    # Weight of each new frame
-    "look_delta": 0.15,        # Eye-look blendshape score change
-    "iris_delta": 0.18,        # Fraction of eye width
+    "look_delta": 0.12,        # Eye-look blendshape score change
+    "iris_delta": 0.12,        # Fraction of eye width
     "blink_threshold": 0.50,  # Mean blink blendshape score
     "look_max_yaw_delta": 0.25,  # Fraction of the outer eye-corner span
     "point_tip_depth": 0.30,   # In projected palm lengths
@@ -39,8 +40,8 @@ CONFIG = {
     "face_release_ratio": 0.82,
 }
 
-REACTIONS = ("neutral", "fist", "finger_guns", "um_actually", "shush", "side_eye", "shock", "point_laugh")
-PRIORITY = ("shush", "finger_guns", "um_actually", "point_laugh", "fist", "shock", "side_eye")
+REACTIONS = ("neutral", "fist", "finger_guns", "um_actually", "shush", "side_eye", "shock", "point_laugh", "shaka")
+PRIORITY = ("shush", "finger_guns", "shaka", "um_actually", "point_laugh", "fist", "shock", "side_eye")
 
 FINGERS = {
     "index": (5, 6, 7, 8),
@@ -115,6 +116,21 @@ def is_index_only(hand, *, allow_partial=False):
     )
 
 
+def is_shaka(hand):
+    if finger_shape(hand, "pinky") != "extended" or any(
+        finger_shape(hand, finger) != "curled" for finger in ("index", "middle", "ring")
+    ):
+        return False
+
+    palm = palm_size(hand)
+    first, second, third = (vector(hand[i], hand[i + 1]) for i in (1, 2, 3))
+    return (
+        palm > 0
+        and dist(hand[4], hand[5]) >= CONFIG["thumb_reach"] * palm
+        and min(cosine(first, second), cosine(second, third)) >= CONFIG["straight_cosine"]
+    )
+
+
 def index_direction(hand):
     return vector(hand[6][:2], hand[8][:2])
 
@@ -147,13 +163,10 @@ def is_finger_guns(hands):
     )
 
 
-def up_index_reaction(hand, face, *, pointing_up=False):
-    if not pointing_up and (
-        not is_index_only(hand, allow_partial=True)
-        or cosine(index_direction(hand), (0, -1)) < CONFIG["index_up_cosine"]
-    ):
+def up_index_offsets(hand, face):
+    """Measure signed index offsets from the lips in face widths."""
+    if not face:
         return None
-
     face_width = dist(face[234][:2], face[454][:2])
     if not face_width:
         return None
@@ -169,14 +182,29 @@ def up_index_reaction(hand, face, *, pointing_up=False):
     else:
         left, right = sorted((top[0], bottom[0]))
         finger_x = min(max(lip_x, left), right)
-    if (
-        abs(finger_x - lip_x) <= CONFIG["shush_x"] * face_width
-        and abs(lip_level - lip_y) <= CONFIG["shush_y"] * face_width
+    return {
+        "shush_x": (finger_x - lip_x) / face_width,
+        "shush_y": (lip_level - lip_y) / face_width,
+        "um_actually_x": (tip[0] - lip_x) / face_width,
+        "um_actually_y": (tip[1] - lip_y) / face_width,
+    }
+
+
+def up_index_reaction(hand, face, *, pointing_up=False):
+    if not pointing_up and (
+        not is_index_only(hand, allow_partial=True)
+        or cosine(index_direction(hand), (0, -1)) < CONFIG["index_up_cosine"]
     ):
+        return None
+
+    offsets = up_index_offsets(hand, face)
+    if offsets is None:
+        return None
+    if abs(offsets["shush_x"]) <= CONFIG["shush_x"] and abs(offsets["shush_y"]) <= CONFIG["shush_y"]:
         return "shush"
 
-    dx = abs(tip[0] - lip_x) / face_width
-    dy = abs(tip[1] - lip_y) / face_width
+    dx = abs(offsets["um_actually_x"])
+    dy = abs(offsets["um_actually_y"])
     if CONFIG["aside_min_x"] <= dx <= CONFIG["aside_max_x"] and dy <= CONFIG["aside_max_y"]:
         return "um_actually"
     return None
@@ -259,6 +287,31 @@ def neutral_baseline(samples):
     )
 
 
+def face_deltas(metrics, baseline):
+    if metrics is None or baseline is None:
+        return None
+    return FaceMetrics(
+        look=metrics.look - baseline.look,
+        yaw=metrics.yaw - baseline.yaw,
+        jaw=metrics.jaw - baseline.jaw,
+        wide=metrics.wide - baseline.wide,
+        iris_gaze=iris_gaze_delta(metrics, baseline),
+        smile=metrics.smile - baseline.smile,
+        blink=metrics.blink - baseline.blink,
+    )
+
+
+def side_eye_checks(deltas, current, *, blink):
+    ratio = CONFIG["face_release_ratio"] if current == "side_eye" else 1.0
+    return {
+        "iris_pass": deltas is not None and deltas.iris_gaze is not None
+        and abs(deltas.iris_gaze) >= CONFIG["iris_delta"] * ratio,
+        "look_pass": deltas is not None and abs(deltas.look) >= CONFIG["look_delta"] * ratio,
+        "yaw_pass": deltas is not None and abs(deltas.yaw) <= CONFIG["look_max_yaw_delta"],
+        "blink_pass": blink is not None and blink < CONFIG["blink_threshold"],
+    }
+
+
 def classify(hands, face, metrics, baseline, current="neutral", *, raw_blink=0.0):
     matches = set()
     if face:
@@ -266,6 +319,8 @@ def classify(hands, face, metrics, baseline, current="neutral", *, raw_blink=0.0
             matches.add(up_index_reaction(hand.landmarks, face, pointing_up=hand.recognized("Pointing_Up")))
     if is_finger_guns([hand.landmarks for hand in hands]):
         matches.add("finger_guns")
+    if any(is_shaka(hand.landmarks) for hand in hands):
+        matches.add("shaka")
     if any(
         (hand.recognized("Closed_Fist") and palm_size(hand.landmarks) >= CONFIG["gesture_fist_palm_width"])
         or is_fist(hand.landmarks)
@@ -273,29 +328,20 @@ def classify(hands, face, metrics, baseline, current="neutral", *, raw_blink=0.0
     ):
         matches.add("fist")
     if metrics is not None:
-        look_ratio = CONFIG["face_release_ratio"] if current == "side_eye" else 1.0
         shock_ratio = CONFIG["face_release_ratio"] if current == "shock" else 1.0
-        iris_delta = iris_gaze_delta(metrics, baseline)
-        look_delta = metrics.look - baseline.look
-        jaw_delta = metrics.jaw - baseline.jaw
+        deltas = face_deltas(metrics, baseline)
         # Check the raw blink too so the moving average cannot hide a brief eye closure.
-        if (
-            iris_delta is not None
-            and abs(iris_delta) >= CONFIG["iris_delta"] * look_ratio
-            and abs(look_delta) >= CONFIG["look_delta"] * look_ratio
-            and max(metrics.blink, raw_blink) < CONFIG["blink_threshold"]
-            and abs(metrics.yaw - baseline.yaw) <= CONFIG["look_max_yaw_delta"]
-        ):
+        if all(side_eye_checks(deltas, current, blink=max(metrics.blink, raw_blink)).values()):
             matches.add("side_eye")
         if (
-            jaw_delta >= CONFIG["laugh_jaw"]
-            and metrics.smile - baseline.smile >= CONFIG["laugh_smile"]
+            deltas.jaw >= CONFIG["laugh_jaw"]
+            and deltas.smile >= CONFIG["laugh_smile"]
             and any(is_pointing(hand.landmarks) for hand in hands)
         ):
             matches.add("point_laugh")
         if (
-            jaw_delta >= CONFIG["shock_jaw"] * shock_ratio
-            or metrics.wide - baseline.wide >= CONFIG["shock_wide"] * shock_ratio
+            deltas.jaw >= CONFIG["shock_jaw"] * shock_ratio
+            or deltas.wide >= CONFIG["shock_wide"] * shock_ratio
         ):
             matches.add("shock")
     return next((reaction for reaction in PRIORITY if reaction in matches), "neutral")

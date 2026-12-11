@@ -18,15 +18,19 @@ from catcam.detect import (
     face_metrics,
     fist_tip_ratio,
     iris_gaze_delta,
+    is_shaka,
     neutral_baseline,
     palm_size,
     smooth_face_metrics,
 )
 from catcam.memes import OUTPUT_SIZE, Memes
+from catcam.session import frame_record, session_log
 from catcam.tracking import Tracking
 
 ROOT = Path(__file__).resolve().parent.parent
 FPS = 30
+DEBUG_HINT = "d debug · c calibrate · l mark · h hat · 1-9 force · 0 auto · q quit"
+DEBUG_FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
 def positive_int(value):
@@ -46,6 +50,7 @@ def arguments(argv):
                         help="mirror the camera feed and tracking (default: on)")
     parser.add_argument("--headless", action="store_true", help="hide both windows and print each reaction")
     parser.add_argument("--frames", type=positive_int, help="stop after this many frames")
+    parser.add_argument("--no-log", action="store_true", help="disable the session log")
     return parser.parse_args(argv)
 
 
@@ -86,7 +91,7 @@ class Calibration:
         return self.baseline
 
 
-def draw_camera(frame, hands, lines):
+def draw_camera(frame, hands, lines, *, debug=False):
     width = frame.shape[1]
     for hand in hands:
         pixels = [(round(x * width), round(y * width)) for x, y, _ in hand.landmarks]
@@ -95,20 +100,56 @@ def draw_camera(frame, hands, lines):
         for pixel in pixels:
             cv2.circle(frame, pixel, 3, (247, 247, 255), -1, cv2.LINE_AA)
     draw_text(frame, lines)
+    if debug:
+        draw_text(frame, [DEBUG_HINT], bottom=True)
 
 
-def draw_text(frame, lines):
+def draw_text(frame, lines, *, bottom=False):
+    if not lines:
+        return
+    height, width = frame.shape[:2]
+    scale = max(0.42, 0.70 * width / 1280)
+    thickness = max(1, round(scale * 1.5))
+    padding = max(4, round(14 * scale))
+    margin = max(3, padding // 2)
+
+    def measure(line):
+        # Hershey fonts cannot draw middle dots, so reserve the same space as a period.
+        return cv2.getTextSize(line.replace("·", "."), DEBUG_FONT, scale, thickness)[0][0]
+
+    available = max(1, width - 2 * (padding + margin))
+    scale *= min(1, available / max(1, max(map(measure, lines))))
+    (_, text_height), baseline = cv2.getTextSize("Ag", DEBUG_FONT, scale, thickness)
+    row_height = text_height + baseline + max(3, round(5 * scale))
+    panel_width = max(map(measure, lines)) + 2 * padding
+    panel_height = row_height * len(lines) + 2 * padding
+    top = max(0, height - panel_height - margin) if bottom else margin
+    panel = frame[top:top + panel_height, margin:margin + panel_width]
+    if panel.size == 0:
+        return
+    cv2.addWeighted(panel, 0.26, panel, 0, 0, dst=panel)
+
     for index, line in enumerate(lines):
-        origin = (12, 25 + index * 22)
-        cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, 0.54, (18, 18, 18), 4, cv2.LINE_AA)
-        cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 255, 255), 1, cv2.LINE_AA)
+        y = top + padding + text_height + index * row_height
+        x = margin + padding
+        for part_index, part in enumerate(line.split("·")):
+            if part_index:
+                dot_width = measure(".") - thickness
+                cv2.circle(frame, (x + dot_width // 2, y - text_height // 3),
+                           max(1, thickness), (255, 255, 255), -1, cv2.LINE_AA)
+                x += dot_width
+            cv2.putText(frame, part, (x, y), DEBUG_FONT, scale, (255, 255, 255), thickness, cv2.LINE_AA)
+            x += measure(part) - thickness
 
 
 def debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blink):
     lines = [f"{reaction}  |  detected: {candidate}  |  hands: {len(hands)}"]
     for number, hand in enumerate(hands, start=1):
+        shaka = "yes" if is_shaka(hand.landmarks) else "no"
         lines.append(
-            f"hand {number}  {hand.gesture} {hand.score:.2f}/{CONFIG['gesture_score']:.2f}  "
+            f"hand {number}  {hand.gesture} {hand.score:.2f}/{CONFIG['gesture_score']:.2f}  shaka: {shaka}"
+        )
+        lines.append(
             f"palm: {palm_size(hand.landmarks):.2f} "
             f"(label {CONFIG['gesture_fist_palm_width']:.2f}, geom {CONFIG['fist_palm_width']:.2f})  "
             f"fist radius: {fist_tip_ratio(hand.landmarks):.2f}/{CONFIG['fist_tip_radius']:.2f}"
@@ -137,7 +178,7 @@ def debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blin
     return lines
 
 
-def process(args, capture, tracking, camera):
+def process(args, capture, tracking, camera, log=None):
     preview = not args.headless and not args.no_preview
     memes = Memes(ROOT / "memes")
     debouncer = Debouncer()
@@ -148,6 +189,8 @@ def process(args, capture, tracking, camera):
     count = 0
     forced = None
     debug = hat = True
+    marker = 0
+    mark_until = 0.0
     fps = capture.get(cv2.CAP_PROP_FPS)
     if not math.isfinite(fps) or fps <= 0:
         fps = FPS
@@ -174,6 +217,12 @@ def process(args, capture, tracking, camera):
             candidate = classify(hands, face, metrics, baseline, current, raw_blink=raw_blink)
         automatic = debouncer.update(candidate, now)
         reaction = forced or automatic
+        if log is not None:
+            log.write(frame_record(
+                t=now, frame_index=count, frame_size=frame.shape[1::-1], reaction=reaction,
+                forced=forced, candidate=candidate, debouncer=debouncer, hands=hands, face=face,
+                raw=raw_metrics, smoothed=metrics, baseline=baseline, current=current,
+            ), flush=(count + 1) % 30 == 0)
         meme = memes.frame(reaction, hat)
 
         count += 1
@@ -181,10 +230,12 @@ def process(args, capture, tracking, camera):
             print(reaction, flush=True)
         else:
             lines = ["Sit normally to calibrate"] if baseline is None else []
+            if marker and time.monotonic() < mark_until:
+                lines.insert(0, f"MARK {marker}")
             if preview:
                 if debug:
                     lines.extend(debug_lines(reaction, candidate, hands, metrics, baseline, current, raw_blink))
-                draw_camera(frame, hands, lines)
+                draw_camera(frame, hands, lines, debug=debug)
                 cv2.imshow("Camera", frame)
             if not preview and lines:
                 meme_preview = meme.copy()
@@ -198,15 +249,29 @@ def process(args, capture, tracking, camera):
             camera.sleep_until_next_frame()
 
         if not args.headless:
-            key = cv2.waitKey(1) & 0xff
+            key = cv2.waitKey(1)
+            if key == -1:
+                continue
+            key &= 0xff
+            if log is not None:
+                name = "Esc" if key == 27 else chr(key) if 32 <= key <= 126 else None
+                log.event("key", t=now, frame=count - 1, key=name, code=key)
             if key in (ord("q"), 27):
                 break
             if key == ord("c"):
                 calibration = Calibration(now)
                 metrics = None
                 debouncer = Debouncer()
+                if log is not None:
+                    log.event("recalibrate", t=now, frame=count - 1)
             elif key == ord("d"):
                 debug = not debug
+                print(f"debug overlay {'on' if debug else 'off'}", flush=True)
+            elif key == ord("l"):
+                marker += 1
+                mark_until = time.monotonic() + 1.5
+                if log is not None:
+                    log.event("mark", t=now, frame=count - 1, n=marker)
             elif key == ord("h"):
                 hat = not hat
             elif key == ord("0"):
@@ -219,6 +284,7 @@ def main(argv=None):
     args = arguments(argv)
     try:
         with ExitStack() as resources:
+            log = None if args.no_log else resources.enter_context(session_log(ROOT / "logs"))
             if not args.headless:
                 resources.callback(cv2.destroyAllWindows)
             source = str(args.video) if args.video else args.camera
@@ -233,7 +299,7 @@ def main(argv=None):
                 capture.set(cv2.CAP_PROP_FPS, FPS)
             tracking = Tracking(ROOT / "models", resources)
             camera = virtual_camera(resources) if args.vcam else None
-            process(args, capture, tracking, camera)
+            process(args, capture, tracking, camera, log)
     except KeyboardInterrupt:
         return 0
     except (OSError, RuntimeError, ValueError, cv2.error) as error:

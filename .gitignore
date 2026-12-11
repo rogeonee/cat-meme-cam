@@ -3,5 +3,6 @@ __pycache__/
 memes/*
 !memes/README.md
 models/
+logs/
 *.task
 .DS_Store
