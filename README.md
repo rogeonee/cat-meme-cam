@@ -1,0 +1,37 @@
+# Cat Meme Cam
+
+Turn your webcam reactions into Christmas cat memes. Camera shows the mirrored feed, tracked hands, and detection metrics. Meme shows the 1280×720 output.
+
+## Run on macOS
+
+```sh
+brew install python@3.12
+./run.sh
+```
+
+The launcher creates `.venv`, installs the pinned packages, and downloads two MediaPipe models on the first camera or video run. Allow Camera access for the terminal if macOS prompts. Sit normally facing the camera for the first second to calibrate.
+
+| Key | Action |
+| --- | --- |
+| Q or Esc | Quit |
+| C | Recalibrate |
+| D | Toggle detection metrics |
+| H | Toggle the Santa hat |
+| 1–7 | Force neutral, fist, finger guns, um actually, shush, side eye, or shock |
+| 0 | Return to automatic reactions |
+
+Use `--camera N` to switch cameras, `--no-mirror` to turn off mirroring, or `--no-preview` to show only Meme. Test a recording with `./run.sh --video clip.mp4 --headless --frames 60`. Run the classifier tests with `.venv/bin/python -m pytest`.
+
+## Use in Teams, Zoom, or Meet
+
+Install OBS Studio 30+. Open it once and click **Start Virtual Camera**. If macOS blocks the camera extension, allow **OBS Virtual Camera** in System Settings → General → Login Items & Extensions → Camera Extensions. On older macOS versions check Privacy & Security. Once it starts, click **Stop Virtual Camera** and quit OBS.
+
+Run `./run.sh --vcam` and select **OBS Virtual Camera** in Teams device settings or the meeting app's camera picker.
+
+## Customize
+
+Use `memes/<reaction>.png` or put multiple images in `memes/<reaction>/`. Names match the code, including `finger_guns`, `um_actually`, and `side_eye`. PNG, JPEG, WebP, and the first frame of a GIF are supported. The app picks a random image when entering a reaction and draws a cat card when no image is usable.
+
+Santa hats: `memes/hats.json` maps `reaction/file` to `[centre x, hat-band y, width]` as fractions of the image, or `null` for no hat. Unlisted images get no hat if their name contains santa/christmas/xmas; otherwise OpenCV's cat-face detector places it, and failing that it goes at the top centre.
+
+Edit `CONFIG` in `catcam/detect.py` to tune the thresholds. The Camera debug lines show measured values next to their thresholds. When reactions overlap, the priority is shush, finger guns, fist, um actually, shock, side eye, then neutral.

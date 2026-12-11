@@ -1,0 +1,222 @@
+"""Capture, track, and display cat reactions."""
+
+import argparse
+import math
+import sys
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+import cv2
+
+from catcam.detect import (
+    CONFIG,
+    HAND_EDGES,
+    REACTIONS,
+    Debouncer,
+    classify,
+    face_metrics,
+    neutral_baseline,
+    palm_size,
+)
+from catcam.memes import OUTPUT_SIZE, Memes
+from catcam.tracking import Tracking
+
+ROOT = Path(__file__).resolve().parent.parent
+FPS = 30
+
+
+def positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def arguments(argv):
+    parser = argparse.ArgumentParser(description="Turn webcam reactions into Christmas cat memes.")
+    parser.add_argument("--camera", type=int, default=0, help="webcam index (default: 0)")
+    parser.add_argument("--video", type=Path, help="read a video file instead of a webcam")
+    parser.add_argument("--vcam", action="store_true", help="send the meme to OBS Virtual Camera")
+    parser.add_argument("--no-preview", action="store_true", help="hide the Camera window")
+    parser.add_argument("--mirror", action=argparse.BooleanOptionalAction, default=True,
+                        help="mirror the camera feed and tracking (default: on)")
+    parser.add_argument("--headless", action="store_true", help="hide both windows and print each reaction")
+    parser.add_argument("--frames", type=positive_int, help="stop after this many frames")
+    return parser.parse_args(argv)
+
+
+def virtual_camera(resources):
+    try:
+        import pyvirtualcam
+
+        camera = resources.enter_context(pyvirtualcam.Camera(
+            width=OUTPUT_SIZE[0], height=OUTPUT_SIZE[1], fps=FPS,
+            fmt=pyvirtualcam.PixelFormat.BGR, backend="obs",
+        ))
+    except (ImportError, OSError, RuntimeError) as error:
+        print(
+            f"OBS Virtual Camera unavailable ({error}). Open OBS 30+, click Start Virtual Camera "
+            "and approve the camera extension in macOS if prompted. Then stop the virtual camera, "
+            "quit OBS, and relaunch with --vcam. Continuing without it.",
+            file=sys.stderr,
+        )
+        return None
+    print(f"Sending memes to {camera.device}.", file=sys.stderr)
+    return camera
+
+
+class Calibration:
+    def __init__(self, now):
+        self.started = now
+        self.samples = []
+        self.baseline = None
+
+    def update(self, metrics, now):
+        if self.baseline is None:
+            if metrics is not None:
+                self.samples.append(metrics)
+            if now - self.started >= CONFIG["calibration_seconds"]:
+                self.baseline = neutral_baseline(
+                    self.samples if len(self.samples) >= CONFIG["calibration_min_samples"] else []
+                )
+        return self.baseline
+
+
+def draw_camera(frame, hands, lines):
+    width = frame.shape[1]
+    for hand in hands:
+        pixels = [(round(x * width), round(y * width)) for x, y, _ in hand]
+        for a, b in HAND_EDGES:
+            cv2.line(frame, pixels[a], pixels[b], (94, 236, 144), 2, cv2.LINE_AA)
+        for pixel in pixels:
+            cv2.circle(frame, pixel, 3, (247, 247, 255), -1, cv2.LINE_AA)
+    draw_text(frame, lines)
+
+
+def draw_text(frame, lines):
+    for index, line in enumerate(lines):
+        origin = (12, 25 + index * 22)
+        cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, 0.54, (18, 18, 18), 4, cv2.LINE_AA)
+        cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, 0.54, (255, 255, 255), 1, cv2.LINE_AA)
+
+
+def debug_lines(reaction, candidate, hands, metrics, baseline):
+    palm = max((palm_size(hand) for hand in hands), default=0)
+    lines = [
+        f"{reaction}  |  detected: {candidate}  |  hands: {len(hands)}",
+        f"palm: {palm:.2f}/{CONFIG['fist_palm_width']:.2f}  "
+        f"pointing axis: {CONFIG['axis_cosine']:.2f}  gun gap: {CONFIG['gun_tip_gap']:.2f}",
+    ]
+    if metrics is None:
+        lines.append("face: missing")
+    elif baseline is not None:
+        lines.append(
+            f"jaw: {metrics.jaw - baseline.jaw:.2f}/{CONFIG['shock_jaw']:.2f}  "
+            f"wide: {metrics.wide - baseline.wide:.2f}/{CONFIG['shock_wide']:.2f}"
+        )
+        lines.append(
+            f"look: {metrics.look - baseline.look:+.2f}/{CONFIG['look_delta']:.2f}  "
+            f"yaw: {metrics.yaw - baseline.yaw:+.2f}/{CONFIG['look_max_yaw_delta']:.2f}"
+        )
+    return lines
+
+
+def process(args, capture, tracking, camera):
+    preview = not args.headless and not args.no_preview
+    memes = Memes(ROOT / "memes")
+    debouncer = Debouncer()
+    calibration = Calibration(0.0)
+    start = time.monotonic()
+    timestamp_ms = -1
+    count = 0
+    forced = None
+    debug = hat = True
+    fps = capture.get(cv2.CAP_PROP_FPS)
+    if not math.isfinite(fps) or fps <= 0:
+        fps = FPS
+
+    while args.frames is None or count < args.frames:
+        ok, frame = capture.read()
+        if not ok:
+            if count == 0 or not args.video:
+                raise RuntimeError("Could not read a frame from the video source.")
+            break
+
+        now = count / fps if args.video else time.monotonic() - start
+        timestamp_ms = max(timestamp_ms + 1, round(now * 1000))
+        if args.mirror:
+            frame = cv2.flip(frame, 1)
+        hands, face, blendshapes = tracking.detect(frame, timestamp_ms)
+        metrics = face_metrics(face, blendshapes) if face else None
+        baseline = calibration.update(metrics, now)
+        candidate = "neutral"
+        if baseline is not None:
+            candidate = classify(hands, face, metrics, baseline, debouncer.current)
+        automatic = debouncer.update(candidate, now)
+        reaction = forced or automatic
+        meme = memes.frame(reaction, hat)
+
+        count += 1
+        if args.headless:
+            print(reaction, flush=True)
+        else:
+            lines = ["Sit normally to calibrate"] if baseline is None else []
+            if preview:
+                if debug:
+                    lines.extend(debug_lines(reaction, candidate, hands, metrics, baseline))
+                draw_camera(frame, hands, lines)
+                cv2.imshow("Camera", frame)
+            if not preview and lines:
+                meme_preview = meme.copy()
+                draw_text(meme_preview, lines)
+            else:
+                meme_preview = meme
+            cv2.imshow("Meme", meme_preview)
+
+        if camera is not None:
+            camera.send(meme)
+            camera.sleep_until_next_frame()
+
+        if not args.headless:
+            key = cv2.waitKey(1) & 0xff
+            if key in (ord("q"), 27):
+                break
+            if key == ord("c"):
+                calibration = Calibration(now)
+                debouncer = Debouncer()
+            elif key == ord("d"):
+                debug = not debug
+            elif key == ord("h"):
+                hat = not hat
+            elif key == ord("0"):
+                forced = None
+            elif ord("1") <= key <= ord("7"):
+                forced = REACTIONS[key - ord("1")]
+
+
+def main(argv=None):
+    args = arguments(argv)
+    try:
+        with ExitStack() as resources:
+            if not args.headless:
+                resources.callback(cv2.destroyAllWindows)
+            source = str(args.video) if args.video else args.camera
+            capture = cv2.VideoCapture(source)
+            resources.callback(capture.release)
+            if not capture.isOpened():
+                detail = f"video {source}" if args.video else f"camera {source}; check macOS Camera permission"
+                raise RuntimeError(f"Could not open {detail}.")
+            if not args.video:
+                capture.set(cv2.CAP_PROP_FRAME_WIDTH, OUTPUT_SIZE[0])
+                capture.set(cv2.CAP_PROP_FRAME_HEIGHT, OUTPUT_SIZE[1])
+                capture.set(cv2.CAP_PROP_FPS, FPS)
+            tracking = Tracking(ROOT / "models", resources)
+            camera = virtual_camera(resources) if args.vcam else None
+            process(args, capture, tracking, camera)
+    except KeyboardInterrupt:
+        return 0
+    except (OSError, RuntimeError, ValueError, cv2.error) as error:
+        print(f"Cat Meme Cam: {error}", file=sys.stderr)
+        return 1
+    return 0
